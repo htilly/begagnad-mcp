@@ -284,7 +284,7 @@ wrangler secret put TRADERA_APP_KEY
 ## API Sources
 
 - Blocket API: `https://blocket-api.se/v1/`
-- Tradera API: `https://api.tradera.com/v3/`
+- Tradera API: `https://api.tradera.com/v4/ (REST/JSON)`
 
 ## License
 

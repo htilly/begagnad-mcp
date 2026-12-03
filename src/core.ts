@@ -1,4 +1,3 @@
-import { parseStringPromise } from "xml2js";
 
 export interface Env {
   TRADERA_APP_ID: string;
@@ -182,110 +181,123 @@ export async function getBlocketItem(adId: string): Promise<UnifiedItem> {
   };
 }
 
+const TRADERA_BASE_URL = "https://api.tradera.com/v4";
+
+function traderaHeaders(env: Env): Record<string, string> {
+  return {
+    "X-App-Id": env.TRADERA_APP_ID,
+    "X-App-Key": env.TRADERA_APP_KEY,
+    Accept: "application/json",
+  };
+}
+
 export async function searchTradera(
   query: string,
   env: Env,
   pageNumber: number = 1,
 ): Promise<UnifiedItem[]> {
-  const url = `https://api.tradera.com/v3/searchservice.asmx/Search?query=${encodeURIComponent(query)}&categoryId=0&pageNumber=${pageNumber}&orderBy=Relevance&appId=${env.TRADERA_APP_ID}&appKey=${env.TRADERA_APP_KEY}`;
+  const url = `${TRADERA_BASE_URL}/search?query=${encodeURIComponent(query)}&categoryId=0&pageNumber=${pageNumber}&orderBy=Relevance`;
 
-  const response = await fetchTradera(url, env);
+  const response = await fetchTradera(url, env, { headers: traderaHeaders(env) });
   if (!response.ok) {
     throw new Error(`Tradera API error: ${response.status} ${response.statusText}`);
   }
 
-  const xmlText = await response.text();
-  const result = await parseStringPromise(xmlText);
-  const items = result?.SearchResult?.Items || [];
+  const result = (await response.json()) as any;
+  const items: any[] = Array.isArray(result?.items) ? result.items : [];
 
   return items.map((item: any) => {
-    const imageLinks = item.ImageLinks?.[0]?.ImageLink || [];
-    const images = imageLinks
-      .filter((link: any) => link.Format?.[0] === "normal")
-      .map((link: any) => link.Url?.[0])
+    const images = (item.imageLinks || [])
+      .filter((link: any) => link.format === "normal")
+      .map((link: any) => link.url)
       .filter(Boolean);
 
-    const condition =
-      item.AttributeValues?.[0]?.TermAttributeValues?.[0]?.TermAttributeValue?.find(
-        (attr: any) => attr.Name?.[0] === "condition",
-      )?.Values?.[0]?.string?.[0] || null;
+    const conditionValue = (item.attributeValues?.termAttributeValues || []).find(
+      (attr: any) => attr.name === "condition",
+    )?.values?.[0];
 
     return {
-      id: item.Id?.[0] || "",
-      title: item.ShortDescription?.[0] || "",
-      description: item.LongDescription?.[0] || "",
-      price: item.BuyItNowPrice?.[0] || item.MaxBid?.[0] || item.NextBid?.[0] || null,
+      id: item.id != null ? String(item.id) : "",
+      title: item.shortDescription || "",
+      description: item.longDescription || "",
+      price: item.buyItNowPrice ?? item.maxBid ?? item.nextBid ?? null,
       currency: "SEK",
       location: "",
-      url: item.ItemUrl?.[0] || "",
+      url: item.itemUrl || "",
       images,
-      condition,
+      condition: conditionValue || null,
       seller: {
-        name: item.SellerAlias?.[0] || "",
-        rating: item.SellerDsrAverage?.[0] ? parseFloat(item.SellerDsrAverage[0]) : null,
+        name: item.sellerAlias || "",
+        rating: typeof item.sellerDsrAverage === "number" ? item.sellerDsrAverage : null,
       },
-      endDate: item.EndDate?.[0] || null,
+      endDate: item.endDate || null,
       source: "tradera" as const,
-      itemType: item.ItemType?.[0] || "",
+      itemType: item.itemType != null ? String(item.itemType) : "",
     };
   });
 }
 
-export async function getTraderaItem(itemId: string, env: Env): Promise<UnifiedItem> {
-  const url = `https://api.tradera.com/v3/publicservice.asmx/GetItem?itemId=${itemId}&appId=${env.TRADERA_APP_ID}&appKey=${env.TRADERA_APP_KEY}`;
+const TRADERA_ITEM_TYPES: Record<number, string> = {
+  1: "Auction",
+  3: "PureBuyItNow",
+  4: "ShopItem",
+  5: "ContactOnly",
+};
 
-  const response = await fetchTradera(url, env);
+export async function getTraderaItem(itemId: string, env: Env): Promise<UnifiedItem> {
+  const url = `${TRADERA_BASE_URL}/items/${encodeURIComponent(itemId)}`;
+
+  const response = await fetchTradera(url, env, { headers: traderaHeaders(env) });
+  if (response.status === 404) {
+    throw new Error(`Item not found: ${itemId}`);
+  }
   if (!response.ok) {
     throw new Error(`Tradera API error: ${response.status} ${response.statusText}`);
   }
 
-  const xmlText = await response.text();
-  const result = await parseStringPromise(xmlText);
-  const item = result?.Item;
+  const item = (await response.json()) as any;
 
   if (!item) {
     throw new Error(`Item not found: ${itemId}`);
   }
 
-  const imageLinks = item.DetailedImageLinks || [];
-  const images = imageLinks
-    .filter((link: any) => link.Format?.[0] === "normal")
-    .map((link: any) => link.Url?.[0])
+  const images = (item.detailedImageLinks || [])
+    .filter((link: any) => link.format === "normal")
+    .map((link: any) => link.url)
     .filter(Boolean);
 
-  const condition =
-    item.AttributeValues?.[0]?.TermAttributeValues?.[0]?.TermAttributeValue?.find(
-      (attr: any) => attr.Id?.[0] === "121",
-    )?.Values?.[0]?.string?.[0] || null;
+  const conditionValue = (item.attributeValues?.termAttributeValues || []).find(
+    (attr: any) => attr.id === 121,
+  )?.values?.[0];
 
   return {
-    id: item.Id?.[0] || "",
-    title: item.ShortDescription?.[0] || "",
-    description:
-      item.LongDescription?.[0]
-        ?.replace(/<br>/g, "\n")
-        .replace(/&lt;/g, "<")
-        .replace(/&gt;/g, ">") || "",
-    price: item.MaxBid?.[0] || item.NextBid?.[0] || null,
+    id: item.id != null ? String(item.id) : "",
+    title: item.shortDescription || "",
+    description: (item.longDescription || "")
+      .replace(/<br\s*\/?>/gi, "\n")
+      .replace(/&lt;/g, "<")
+      .replace(/&gt;/g, ">"),
+    price: item.maxBid ?? item.nextBid ?? null,
     currency: "SEK",
-    location: item.Seller?.[0]?.City?.[0] || "",
-    url: item.ItemLink?.[0] || "",
+    location: item.seller?.city || "",
+    url: item.itemLink || "",
     images,
-    condition,
+    condition: conditionValue || null,
     seller: {
-      name: item.Seller?.[0]?.Alias?.[0] || "",
-      rating: item.Seller?.[0]?.TotalRating?.[0]
-        ? parseFloat(item.Seller[0].TotalRating[0])
-        : null,
+      name: item.seller?.alias || "",
+      rating: typeof item.seller?.totalRating === "number" ? item.seller.totalRating : null,
     },
-    endDate: item.EndDate?.[0] || null,
+    endDate: item.endDate || null,
     source: "tradera" as const,
-    itemType: item.ItemType?.[0] || "",
+    itemType: TRADERA_ITEM_TYPES[item.itemType] ?? (item.itemType != null ? String(item.itemType) : ""),
   };
 }
 
 export async function checkTraderaConnectivity(env: Env, init?: RequestInit): Promise<number> {
-  const url = `https://api.tradera.com/v3/searchservice.asmx/Search?query=test&categoryId=0&pageNumber=1&orderBy=Relevance&appId=${env.TRADERA_APP_ID}&appKey=${env.TRADERA_APP_KEY}`;
-  const response = await fetchTradera(url, env, init);
+  const url = `${TRADERA_BASE_URL}/search?query=test&categoryId=0&pageNumber=1&orderBy=Relevance`;
+  const response = await fetchTradera(url, env, {
+    ...init,
+    headers: { ...traderaHeaders(env), ...(init?.headers as Record<string, string> | undefined) },
+  });
   return response.status;
 }
